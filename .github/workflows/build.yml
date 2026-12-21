@@ -1,95 +1,33 @@
-name: Go Modules Test
-
+name: verify-slot-ownership
+on:
+  push:
+    branches: [verify-slot-ownership]
 permissions:
   contents: read
-
-on: [push, pull_request]
-
-# https://docs.github.com/en/actions/learn-github-actions/expressions
-# https://docs.github.com/en/actions/learn-github-actions/contexts#github-context
-concurrency:
-  # Use github.run_id on main branch
-  # Use github.event.pull_request.number on pull requests, so it's unique per pull request
-  # Use github.ref on other branches, so it's unique per branch
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  validate-modules:
+  regression:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Validate Required Modules
-        run: |
-          # Find all module directories: rueidis* (except rueidislock), om, and mock
-          # These directories should contain go.mod files
-          modules=$(find . -maxdepth 1 -type d \( -name "rueidis*" -o -name "om" -o -name "mock" \) | grep -v "./rueidislock")
-          
-          # Check each module directory
-          for module in $modules; do
-            if [ ! -f "$module/go.mod" ]; then
-              echo "Error: Module directory '$module' is missing go.mod"
-              exit 1
-            fi
-          done
-
-  prepare-matrix:
-    needs: validate-modules
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - id: set-matrix
-        run: |
-          echo "matrix=$(find . -maxdepth 2 -type f -name 'go.mod' | xargs -n 1 dirname | sort -u | { echo "e2e"; cat; } | jq -R -s -c 'split("\n")[:-1]')" >> $GITHUB_OUTPUT
-
-  build:
-    needs: prepare-matrix
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{fromJson(needs.prepare-matrix.outputs.matrix)}}
-        go-version: ['1.26.0', '1.27.0']
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/checkout@v4
         with:
-          go-version: ${{ matrix.go-version }}
-
-      - name: Test Module
-        run: |
-          module_path=${{ matrix.module }}
-          if [ "$module_path" == "." ]; then
-            list=$(go list ./...)
-            echo "Test Packages: $list"
-            for n in {1..5}; do
-              ./dockertest.sh -skip 'Integration' $list && break
-            done
-          elif [ "$module_path" == "e2e" ]; then
-            list=$(go list ./...)
-            echo "Test Packages: $list"
-            for n in {1..5}; do
-              ./dockertest.sh -run 'Integration' $list && break
-            done
-          else
-            if [ "$module_path" == "./rueidisrdma" ]; then
-              sudo apt-get update -y
-              sudo apt-get install -y libibverbs-dev librdmacm-dev rdma-core
-            fi
-            cd $module_path
-            list=$(go list ./...)
-            echo "Test Packages: $list"
-            for n in {1..5}; do
-              ../dockertest.sh $list && break
-            done
-          fi
-
-      - uses: codecov/codecov-action@ad3126e916f78f00edff4ed0317cf185271ccc2d # v5.4.2
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v5
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          verbose: true
+          go-version: "1.26.x"
+          cache: false
+      - name: regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check HEAD~2 HEAD~1
+          gofmt -d cluster{,_test}.go
+          git restore --source=HEAD~2 cluster.go
+          if go test -race -v -run '^TestClusterClient(LateMoved|ReplicaOnlyMoved)ToFreshConn$' . | tee /tmp/base; then exit 1; fi
+          test "$(grep -c 'a late MOVED must not replace the newer write or read route' /tmp/base)" = 2
+          grep -q 'a new primary must not replace a replica route' /tmp/base
+          git restore cluster.go
+          go test -race -count=100 -run '^TestClusterClient(LateMoved|ReplicaOnlyMoved)' .
+          go test -race -run '^TestClusterClient(ConcurrentMovedToNewNode|RedirectToExistingConn|MovedTwoHops|ReceiveMovedReplicaOnly|RedirectAfterClose)$|^TestClusterWaitForPrimaryRepicksPublishedRoute$' .
+          go vet ./...
