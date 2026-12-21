@@ -13853,6 +13853,32 @@ func TestClusterClientLateMovedKeepsNewerRoute(t *testing.T) {
 
 // After Close, a redirect installs no connection, which Close could no longer close. The command goes back to the
 // connection that sent the redirect, which fails with ErrClosing.
+func TestClusterClientLateMovedToFreshConn(t *testing.T) {
+	for _, addr := range []string{"127.0.4.1:0", "127.0.0.1:0"} {
+		t.Run(addr, func(t *testing.T) {
+			const slot = 5061
+			owner, newer, fresh := &mockConn{}, &mockConn{}, &mockConn{}
+			conns := map[string]*mockConn{"127.0.0.1:0": owner, "127.0.2.1:0": newer}
+			client := newMovedTestClient(t, conns, true)
+
+			// Another MOVED has already updated both routes by the time the old
+			// owner replies. Its redirect needs a new connection, either to an
+			// unknown node or back to the same address after failover.
+			client.mu.Lock()
+			client.routeMoved(slot, "127.0.2.1:0", newer)
+			conns[addr] = fresh
+			client.mu.Unlock()
+
+			if got := client.redirectOrNew(addr, owner, slot, RedirectMove); got != fresh {
+				t.Fatal("the in-flight command should follow the redirect on a fresh connection")
+			}
+			if client._pick(slot, false) != newer || client._pick(slot, true) != newer {
+				t.Fatal("a late MOVED must not replace the newer write or read route")
+			}
+		})
+	}
+}
+
 func TestClusterClientRedirectAfterClose(t *testing.T) {
 	owner := &mockConn{}
 	conns := map[string]*mockConn{"127.0.0.1:0": owner}
