@@ -1,0 +1,35 @@
+name: Verify regression
+on:
+  push:
+    branches: [verify-separate-adapter-key-and-command]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=c7847a30f3d06422fb13d2d8c3bf8f94c695b24f -- cache.go
+          if go test -race -run '^TestSimpleCacheAdapterKeyBoundary$' . > /tmp/before.log 2>&1; then exit 1; fi
+          tail -60 /tmp/before.log
+          grep -F -- 'PTTL reused the cached TTL for a different key' /tmp/before.log
+          git restore --source=HEAD -- cache.go
+      - name: Test the fix
+        run: |
+          go test -race -run '^TestSimpleCacheAdapterKeyBoundary$' .
+      - name: Run project tests
+        run: |
+          go test -race -count=100 -run '^Test(SimpleCacheAdapterKeyBoundary|CacheStore)$' .
+          go vet ./...
+          test -z "$(gofmt -l cache.go cache_test.go)"
+
