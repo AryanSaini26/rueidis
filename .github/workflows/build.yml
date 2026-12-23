@@ -3,7 +3,7 @@ name: Go Modules Test
 permissions:
   contents: read
 
-on: [push, pull_request]
+on: [pull_request]
 
 # https://docs.github.com/en/actions/learn-github-actions/expressions
 # https://docs.github.com/en/actions/learn-github-actions/contexts#github-context
