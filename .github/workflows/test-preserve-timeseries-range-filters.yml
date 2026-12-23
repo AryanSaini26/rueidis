@@ -1,0 +1,55 @@
+name: Verify time series range filters
+on:
+  push:
+    branches: [test-preserve-timeseries-range-filters]
+permissions:
+  contents: read
+jobs:
+  compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: rueidiscompat/go.sum
+      - name: Reproduce both missing filters on main
+        working-directory: rueidiscompat
+        run: |
+          docker compose up -d compat compat5 compat860 compatvalkey92 compat-redisearch clusteradapter cluster5adapter
+          git restore --source=HEAD^ -- adapter.go
+          if go test -count=1 -run '^TestAdapter$' . -ginkgo.focus='should TSM(Rev)?Range and TSM(Rev)?RangeWithArgs' >/tmp/before 2>&1; then cat /tmp/before; exit 1; fi
+          tail -90 /tmp/before
+          grep -iE 'filter|wrong number|syntax error|wrong arity' /tmp/before
+      - name: Check both range directions
+        if: always()
+        working-directory: rueidiscompat
+        run: |
+          git restore --source=HEAD -- adapter.go
+          git diff --check HEAD^ HEAD
+          test -z "$(gofmt -l adapter.go adapter_test.go)"
+          go test -count=1 -run '^TestAdapter$' . -ginkgo.focus='should TSM(Rev)?Range and TSM(Rev)?RangeWithArgs'
+      - name: Full compatibility suite with race detection, vet and staticcheck
+        if: always()
+        working-directory: rueidiscompat
+        run: bash ../dockertest.sh ./... > /tmp/compat 2>&1 || { grep -iE 'FAIL|error|panic' /tmp/compat | tail -40; tail -50 /tmp/compat; exit 1; }
+      - name: Show test totals
+        run: grep -E 'SUCCESS|PASS$|coverage:|DONE' /tmp/compat | tail -10
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Run root test suite
+        run: |
+          bash ./dockertest.sh ./... > /tmp/core 2>&1 || { grep -iE 'FAIL|error|panic' /tmp/core | tail -40; tail -50 /tmp/core; exit 1; }
+          grep -E 'SUCCESS|PASS$|coverage:|DONE' /tmp/core | tail -10
